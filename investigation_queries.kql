@@ -1,0 +1,62 @@
+// ============================================================================
+//  CEO Account Takeover Investigation - KQL Queries
+//  Scenario: Suspicious sign-in on daniel.reeve@cloudora.io (simulated client)
+//  Tables: CloudoraSignIn_CL (sign-in logs), CloudoraAudit_CL (audit logs)
+//  All timestamps are UTC
+// ============================================================================
+
+
+// STEP 0 - Sanity check: confirm the sign-in data loaded (~1,479 rows expected)
+CloudoraSignIn_CL
+| count
+
+
+// STEP 1 - Triage: show the CEO's sign-ins on the incident day (10 Aug) in time order
+CloudoraSignIn_CL
+| where UserPrincipalName == "daniel.reeve@cloudora.io"
+| where TimeGenerated between (datetime(2026-08-10) .. datetime(2026-08-11))
+| project TimeGenerated, AppDisplayName, IPAddress, City, Country, ResultType, ResultDescription
+| order by TimeGenerated asc
+
+
+// STEP 2a - Baseline: where does the CEO normally sign in from?
+CloudoraSignIn_CL
+| where UserPrincipalName == "daniel.reeve@cloudora.io"
+| summarize SignIns=count(), FirstSeen=min(TimeGenerated), LastSeen=max(TimeGenerated) by Country, City, IPAddress
+| order by SignIns desc
+
+
+// STEP 2b - Same baseline for omar.farah to compare (his Dubai logins turn out to be normal travel)
+CloudoraSignIn_CL
+| where UserPrincipalName == "omar.farah@cloudora.io"
+| summarize SignIns=count(), FirstSeen=min(TimeGenerated), LastSeen=max(TimeGenerated) by Country, City, IPAddress
+| order by SignIns desc
+
+
+// STEP 3a - Find the credential attack: failed logins (50126) grouped by source IP
+// Many accounts targeted per IP with few tries each = password spray
+CloudoraSignIn_CL
+| where ResultType == "50126"
+| summarize Failures=count(), TargetedAccounts=dcount(UserPrincipalName) by IPAddress, Country
+| order by Failures desc
+
+
+// STEP 3b - Attack window: daily attempts from the Lagos IP range, split by result
+CloudoraSignIn_CL
+| where IPAddress startswith "102.89."
+| summarize Attempts=count() by bin(TimeGenerated, 1d), ResultType
+
+
+// STEP 4 - Persistence check: changes made from the attacker's IPs in the audit log
+// (new MFA device and hidden inbox rule)
+CloudoraAudit_CL
+| where IPAddress startswith "102.89."
+| project TimeGenerated, ActivityDisplayName, TargetUser, Details
+| order by TimeGenerated asc
+
+
+// STEP 5 - Scope: every account the attacker IPs successfully signed into
+CloudoraSignIn_CL
+| where IPAddress startswith "102.89." and ResultType == "0"
+| summarize by UserPrincipalName, IPAddress, TimeGenerated
+| order by TimeGenerated asc
